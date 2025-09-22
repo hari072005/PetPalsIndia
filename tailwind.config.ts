@@ -59,6 +59,13 @@ export default {
           "4": "hsl(var(--chart-4) / <alpha-value>)",
           "5": "hsl(var(--chart-5) / <alpha-value>)",
         },
+        // Pet care specific colors
+        pet: {
+          primary: "hsl(220 85% 45%)", // warm blue for trust
+          secondary: "hsl(35 75% 55%)", // warm orange for friendliness  
+          success: "hsl(140 50% 60%)", // soft green for success
+          accent: "hsl(15 70% 65%)", // coral for highlights
+        },
         sidebar: {
           ring: "hsl(var(--sidebar-ring) / <alpha-value>)",
           DEFAULT: "hsl(var(--sidebar) / <alpha-value>)",
