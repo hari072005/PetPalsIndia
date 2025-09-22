@@ -4,7 +4,16 @@ import rateLimit from "express-rate-limit";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { storage } from "./storage";
-import { insertUserSchema, type SafeUser, type UserRole } from "@shared/schema";
+import { 
+  insertUserSchema, 
+  insertPetRequestSchema,
+  type SafeUser, 
+  type UserRole,
+  type PetRequest,
+  type InsertPetRequest,
+  type IndianCity,
+  type PetType
+} from "@shared/schema";
 
 // JWT secret - enforce environment variable in production
 const JWT_SECRET = (() => {
@@ -96,6 +105,46 @@ const loginSchema = z.object({
   email: z.string().email("Invalid email format").transform(email => email.toLowerCase().trim()),
   password: z.string().min(1, "Password is required")
 });
+
+// Pet request validation schemas - exclude ownerId from request body
+const createPetRequestBodySchema = z.object({
+  petType: z.enum(["Dog", "Cat", "Bird", "Rabbit", "Fish", "Other"], { required_error: "Pet type is required" }),
+  location: z.enum(["Delhi", "Mumbai", "Bangalore", "Chennai", "Hyderabad", "Kolkata", "Pune", "Jaipur", "Ahmedabad", "Lucknow", "Surat", "Kanpur", "Nagpur", "Indore", "Thane", "Bhopal", "Visakhapatnam", "Pimpri-Chinchwad", "Patna", "Vadodara"], { required_error: "Location is required" }),
+  startDate: z.string().datetime("Invalid start date format").transform(str => new Date(str)),
+  endDate: z.string().datetime("Invalid end date format").transform(str => new Date(str)),
+  notes: z.string().optional()
+}).refine(data => data.endDate > data.startDate, {
+  message: "End date must be after start date",
+  path: ["endDate"]
+});
+
+const updatePetRequestSchema = z.object({
+  petType: z.enum(["Dog", "Cat", "Bird", "Rabbit", "Fish", "Other"]).optional(),
+  location: z.enum(["Delhi", "Mumbai", "Bangalore", "Chennai", "Hyderabad", "Kolkata", "Pune", "Jaipur", "Ahmedabad", "Lucknow", "Surat", "Kanpur", "Nagpur", "Indore", "Thane", "Bhopal", "Visakhapatnam", "Pimpri-Chinchwad", "Patna", "Vadodara"]).optional(),
+  startDate: z.string().datetime("Invalid start date format").transform(str => new Date(str)).optional(),
+  endDate: z.string().datetime("Invalid end date format").transform(str => new Date(str)).optional(),
+  notes: z.string().optional()
+}).refine(data => {
+  if (data.startDate && data.endDate) {
+    return data.endDate > data.startDate;
+  }
+  return true;
+}, {
+  message: "End date must be after start date",
+  path: ["endDate"]
+});
+
+const searchPetRequestsSchema = z.object({
+  location: z.enum(["Delhi", "Mumbai", "Bangalore", "Chennai", "Hyderabad", "Kolkata", "Pune", "Jaipur", "Ahmedabad", "Lucknow", "Surat", "Kanpur", "Nagpur", "Indore", "Thane", "Bhopal", "Visakhapatnam", "Pimpri-Chinchwad", "Patna", "Vadodara"]).optional(),
+  petType: z.enum(["Dog", "Cat", "Bird", "Rabbit", "Fish", "Other"]).optional(),
+  startDate: z.string().datetime().transform(str => new Date(str)).optional(),
+  endDate: z.string().datetime().transform(str => new Date(str)).optional()
+});
+
+// Extend Request type for authenticated routes
+interface AuthenticatedRequest extends Request {
+  user?: SafeUser;
+}
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Apply general rate limiting to all API routes
@@ -212,6 +261,161 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({ valid: true, user });
     } catch (error) {
       res.status(401).json({ valid: false, error: "Invalid or expired token" });
+    }
+  });
+
+  // === PET REQUEST ROUTES ===
+  
+  // Get all pet requests (public)
+  app.get('/api/pet-requests', async (req: Request, res: Response) => {
+    try {
+      const requests = await storage.getAllPetRequests();
+      res.json({ requests });
+    } catch (error) {
+      console.error('Error fetching pet requests:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Get user's own pet requests (protected, OWNER only)
+  app.get('/api/pet-requests/my', authenticateToken, requireRole(['OWNER']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const requests = await storage.getPetRequestsByOwner(user.id);
+      res.json({ requests });
+    } catch (error) {
+      console.error('Error fetching user pet requests:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Search pet requests with filters (public)
+  app.get('/api/pet-requests/search', async (req: Request, res: Response) => {
+    try {
+      const validatedQuery = searchPetRequestsSchema.parse(req.query);
+      const requests = await storage.searchPetRequests(validatedQuery);
+      res.json({ requests });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ 
+          error: 'Invalid search parameters', 
+          details: error.errors 
+        });
+      }
+      console.error('Error searching pet requests:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Get specific pet request (public)
+  app.get('/api/pet-requests/:id', async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const request = await storage.getPetRequest(id);
+      
+      if (!request) {
+        return res.status(404).json({ error: 'Pet request not found' });
+      }
+      
+      res.json({ request });
+    } catch (error) {
+      console.error('Error fetching pet request:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Create new pet request (protected, OWNER only)
+  app.post('/api/pet-requests', authenticateToken, requireRole(['OWNER']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const validatedData = createPetRequestBodySchema.parse(req.body);
+      
+      const newRequest = await storage.createPetRequest({
+        ...validatedData,
+        ownerId: user.id
+      });
+      
+      res.status(201).json({ 
+        message: 'Pet request created successfully',
+        request: newRequest 
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ 
+          error: 'Invalid request data', 
+          details: error.errors 
+        });
+      }
+      console.error('Error creating pet request:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Update pet request (protected, own requests only)
+  app.put('/api/pet-requests/:id', authenticateToken, requireRole(['OWNER']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const user = req.user!;
+      
+      // Check if request exists and belongs to user
+      const existingRequest = await storage.getPetRequest(id);
+      if (!existingRequest) {
+        return res.status(404).json({ error: 'Pet request not found' });
+      }
+      
+      if (existingRequest.ownerId !== user.id) {
+        return res.status(403).json({ error: 'Access denied. You can only update your own requests.' });
+      }
+      
+      const validatedData = updatePetRequestSchema.parse(req.body);
+      const updatedRequest = await storage.updatePetRequest(id, validatedData);
+      
+      if (!updatedRequest) {
+        return res.status(404).json({ error: 'Pet request not found' });
+      }
+      
+      res.json({ 
+        message: 'Pet request updated successfully',
+        request: updatedRequest 
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ 
+          error: 'Invalid request data', 
+          details: error.errors 
+        });
+      }
+      console.error('Error updating pet request:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Delete pet request (protected, own requests only)
+  app.delete('/api/pet-requests/:id', authenticateToken, requireRole(['OWNER']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const user = req.user!;
+      
+      // Check if request exists and belongs to user
+      const existingRequest = await storage.getPetRequest(id);
+      if (!existingRequest) {
+        return res.status(404).json({ error: 'Pet request not found' });
+      }
+      
+      if (existingRequest.ownerId !== user.id) {
+        return res.status(403).json({ error: 'Access denied. You can only delete your own requests.' });
+      }
+      
+      const deleted = await storage.deletePetRequest(id);
+      
+      if (!deleted) {
+        return res.status(404).json({ error: 'Pet request not found' });
+      }
+      
+      res.json({ message: 'Pet request deleted successfully' });
+    } catch (error) {
+      console.error('Error deleting pet request:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
